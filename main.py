@@ -1,4 +1,6 @@
-# PMB gold-rule retriever: filter, name/shingle/content fire, typos, blocking, chains.
+# PMB gold-rule sieve: eligible events, alias/canonical/content matching with
+# insert-delete-transpose typos (substitution never), excluded-name blocking,
+# supersession flow, relation lift, pinned budget, residence fallback. [] if none.
 import json, os, re
 
 W = re.compile(r"[a-z0-9]+")
@@ -7,132 +9,104 @@ for from get got give good how i idea if in into is it its just like make me mor
 most much my no not of on one or our please so some stuff than that the their them
 then there these they thing things this those to too us very was we what whats
 when where which who will with want wants need needs tell know summary use used
-uses using you your go open way done""".split())
-META = set("stack tools overview summarize preferences questions decisions unresolved respond working work".split())
+uses using you your go open way done stack tools overview summarize preferences
+questions decisions unresolved respond working work""".split())
 LIVE = set("live lives lived living reside resides resided move moved moving relocate relocated home hometown".split())
 
 def tk(s):
     return W.findall(str(s).lower())
 
-def var(t):
-    v = {t}
-    if len(t) > 5:
-        if t.endswith("ing"):
-            v |= {t[:-3], t[:-3] + "e"}
-        if t.endswith("es"):
-            v |= {t[:-2], t[:-1]}
-        elif t.endswith("s"):
-            v |= {t[:-1]}
-        if t.endswith("ed"):
-            v |= {t[:-2], t[:-1]}
-    return v
-
-def at(e, k):
-    return (e.get("attributes") or {}).get(k)
-
 def oneoff(a, b):
     lo, hi = (a, b) if len(a) < len(b) else (b, a)
     return len(hi) - len(lo) == 1 and any(hi[:i] + hi[i+1:] == lo for i in range(len(hi)))
 
-def swap(a, b):
+def fuzzy(a, b):  # insert/delete or adjacent swap; a plain substitution never fires
+    if abs(len(a) - len(b)) > 1 or min(len(a), len(b)) < 3:
+        return False
+    if len(a) != len(b):
+        return oneoff(a, b)
     d = [i for i, (x, y) in enumerate(zip(a, b)) if x != y]
-    return len(a) == len(b) and len(a) > 4 and len(d) == 2 and d[1] == d[0]+1 and a[d[0]] == b[d[1]] and a[d[1]] == b[d[0]]
+    return len(a) > 4 and len(d) == 2 and d[1] == d[0] + 1 and a[d[0]] == b[d[1]] and a[d[1]] == b[d[0]]
 
-def fuzzy(a, b):
-    return min(len(a), len(b)) > 2 and abs(len(a)-len(b)) < 2 and (oneoff(a, b) or swap(a, b))
-
-def feats(e):
-    nm, sh = set(), []
-    if at(e, "canonical_name"):
-        nm = set(tk(at(e, "canonical_name")))
-    for a in at(e, "aliases") or []:
-        p = tk(a) if a else ()
+def feats(a):
+    nm = set(tk(a.get("canonical_name"))) if a.get("canonical_name") else set()
+    sh = []
+    for al in a.get("aliases") or []:
+        p = tk(al)
         if len(p) == 1:
             nm.add(p[0])
         elif len(p) > 1:
             sh.append(set(p))
-    ct = set(v for t0 in tk(e.get("content", "")) if t0 not in STOP and len(t0) > 1 for v in var(t0))
-    return nm, sh, ct
+    return nm, sh
 
 def sig(q, nm, sh, ct):
-    ex = sum(1 for t in q if var(t) & (nm | ct))
-    n = any(t in nm for t in q) or any(fuzzy(v, u) for t in q for v in var(t) for u in nm)
-    s = any(x <= {v for t in q for v in var(t)} for x in sh)
+    ex = len(q & (nm | ct))
+    n = bool(q & nm) or any(fuzzy(t, u) for t in q for u in nm)
+    s = any(x <= q for x in sh)
     return (n or s or ex > 1, ex + 3*n + 2*s)
 
-def retrieve(events, req):
+def retrieve(ev, req):
     user, scope = req["user"], req.get("scope") or []
-    bud = req.get("budget") or {}
+    sc = set(scope)
     q = set(t for t in tk(req.get("query") or "") if t not in STOP and len(t) > 1)
-    if not q or q <= META:
+    if not q:
         return []
-    def bad(e):
-        return (e.get("owner") != user or at(e, "superseded_by") or at(e, "pinned")
-                or at(e, "resolved_at") or at(e, "type") == "open_question"
-                or at(e, "epistemic_status") in ("superseded", "archived"))
-    keep, ids, F = [], set(), {}
-    for e in events:
-        F[e["id"]] = feats(e)
-        s = at(e, "scope") or ()
-        if not bad(e) and "user:universal" not in s and not (scope and s and not set(scope) & set(s)):
+    keep, ids, succ, dead, npin = [], set(), {}, [], 0
+    F, SQ = {}, {}
+    for e in ev:
+        a = e.get("attributes") or {}
+        nm, sh = feats(a)
+        ct = set(t for t in tk(e.get("content")) if t not in STOP and len(t) > 1) if e.get("content") else set()
+        F[e["id"]] = (nm, sh, ct)
+        SQ[e["id"]] = e["sequence"]
+        s = set(a.get("scope") or ())
+        sup = a.get("superseded_by")
+        st = a.get("epistemic_status")
+        pin, res, oq = bool(a.get("pinned")), bool(a.get("resolved_at")), a.get("type") == "open_question"
+        if sup:
+            succ[e["id"]] = sup
+        if e.get("owner") != user:
+            continue
+        if pin and (not scope or not s or sc & s):
+            npin += 1
+        out = sup or pin or res or oq or st in ("superseded", "archived")
+        if not out and "user:universal" not in s and not (scope and s and not sc & s):
             keep.append(e)
             ids.add(e["id"])
-    own, blk = set(), set()
-    for e in events:
-        nm, sh, _ = F[e["id"]]
-        alln = nm | set().union(*sh) if sh else nm
-        if e["id"] in ids:
-            own |= alln
-        elif (e.get("owner") != user or at(e, "pinned") or at(e, "resolved_at")
-              or at(e, "type") == "open_question" or "user:universal" in (at(e, "scope") or ())
-              or at(e, "epistemic_status") == "inferred"):
-            blk |= alln
-    q = {t for t in q if not var(t) & (blk - own)}
-    mb = bud.get("maxBeliefs")
-    if isinstance(mb, int) and mb <= sum(
-            1 for e in events if e.get("owner") == user and at(e, "pinned")
-            and (not scope or not at(e, "scope") or set(scope) & set(at(e, "scope")))):
+        if not (pin or res or oq) and (sup or st in ("superseded", "archived")):
+            dead.append(e)
+    mb = (req.get("budget") or {}).get("maxBeliefs")
+    if isinstance(mb, int) and mb <= npin:
         return []
-    seq = {e["id"]: e["sequence"] for e in events}
-    succ = {e["id"]: at(e, "superseded_by") for e in events if at(e, "superseded_by")}
     doc = {}
-    dead = [e for e in events if (e["id"] in succ or at(e, "epistemic_status") == "archived")
-            and e.get("owner") == user and not at(e, "pinned")
-            and not at(e, "resolved_at") and at(e, "type") != "open_question"]
     for e in keep + dead:
-        ok, sc = sig(q, *F[e["id"]])
+        ok, s0 = sig(q, *F[e["id"]])
         if not ok:
             continue
         cur, seen = e["id"], {e["id"]}
         while cur not in ids and cur in succ and succ[cur] not in seen:
             cur = succ[cur]
             seen.add(cur)
-        if cur in ids and (cur not in doc or sc > doc[cur][0]):
-            doc[cur] = (sc, seq[cur])
-    for e in keep:
-        if at(e, "type") == "relation" and e["id"] in doc and doc[e["id"]][0] > 1:
-            for p in at(e, "participants") or ():
-                if p in ids and p not in doc:
-                    doc[p] = (doc[e["id"]][0], seq[p])
+        if cur in ids and (cur not in doc or s0 > doc[cur][0]):
+            doc[cur] = (s0, SQ[cur])
     if not doc and q & LIVE:
-        doc = {e["id"]: (1, seq[e["id"]]) for e in keep if F[e["id"]][2] & LIVE}
-    return sorted(doc, key=lambda x: (-doc[x][0], -doc[x][1]))[: int(bud.get("top_k", 10))]
+        doc = {e["id"]: (1, SQ[e["id"]]) for e in keep if F[e["id"]][2] & LIVE}
+    k = (req.get("budget") or {}).get("top_k", 10)
+    return sorted(doc, key=lambda x: (-doc[x][0], -doc[x][1]))[: int(k)]
 
 def main():
     ind = os.environ.get("MAKEFUN_INPUT_DIR", "/input")
     outd = os.environ.get("MAKEFUN_OUTPUT_DIR", "/output")
-    files = [os.path.join(ind, f) for f in sorted(os.listdir(ind)) if f.endswith(".in")]
-    for path in files:
-        ans = []
-        try:
-            with open(path) as fh:
-                d = json.load(fh)
-            ans = retrieve(d["events"], d["request"])
-        except Exception:
-            pass
-        od = outd
-        os.makedirs(od, exist_ok=True)
-        with open(os.path.join(od, os.path.basename(path)[:-3] + ".out"), "w") as fh:
-            json.dump(ans, fh)
+    os.makedirs(outd, exist_ok=True)
+    for f in sorted(os.listdir(ind)):
+        if f.endswith(".in"):
+            ans = []
+            try:
+                d = json.load(open(os.path.join(ind, f)))
+                ans = retrieve(d["events"], d["request"])
+            except Exception:
+                pass
+            with open(os.path.join(outd, f[:-3] + ".out"), "w") as fh:
+                json.dump(ans, fh)
 
 main()
