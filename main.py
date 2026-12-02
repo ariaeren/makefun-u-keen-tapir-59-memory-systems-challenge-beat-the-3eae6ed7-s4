@@ -19,6 +19,18 @@ relocate relocated home hometown""".split())
 def tk(s):
     return T.findall(str(s).lower())
 
+def variants(t):  # naive headword family: one standard suffix off (+ e-restores)
+    v = {t}
+    if len(t) > 5 and t.endswith("ing"):
+        v |= {t[:-3], t[:-3] + "e"}
+    if len(t) > 5 and t.endswith("es"):
+        v |= {t[:-2], t[:-1]}
+    elif len(t) > 4 and t.endswith("s"):
+        v |= {t[:-1]}
+    if len(t) > 5 and t.endswith("ed"):
+        v |= {t[:-2], t[:-1]}
+    return v
+
 def at(e, k):
     return (e.get("attributes") or {}).get(k)
 
@@ -44,12 +56,16 @@ def nmsh(e):
     return nm, sh
 
 def cont(e):
-    return set(t for t in tk(e.get("content", "")) if t not in STOP and len(t) > 1)
+    return set(v for t0 in tk(e.get("content", "")) if t0 not in STOP and len(t0) > 1
+               for v in variants(t0))
 
 def sig(q, nm, sh, ct):
-    ex = sum(1 for t in q if t in nm or t in ct)
-    n = any(t in nm for t in q) or any(fuzzy(t, u) for t in q for u in nm)
-    s = any(x <= q for x in sh)
+    def hit_tok(t):
+        vs = variants(t)
+        return any(v in nm or v in ct for v in vs)
+    ex = sum(1 for t in q if hit_tok(t))
+    n = any(t in nm for t in q) or any(fuzzy(u, v) for t in q for u in (t, *variants(t)) for v in nm)
+    s = any(x <= {v for t in q for v in variants(t)} for x in sh)
     return (n or s or ex > 1, ex + 3*n + 2*s)
 
 def fuzzy(a, b):
@@ -84,7 +100,7 @@ def retrieve(events, req):
             or at(e, "type") == "open_question" or "user:universal" in (at(e, "scope") or []) \
             or at(e, "epistemic_status") == "inferred":
             blk |= alln
-    q -= blk - own
+    q = {t for t in q if not variants(t) & (blk - own)}
     mb = bud.get("maxBeliefs", bud.get("max_beliefs"))
     if isinstance(mb, int):
         pin = sum(1 for e in events if e.get("owner") == user and at(e, "pinned")
