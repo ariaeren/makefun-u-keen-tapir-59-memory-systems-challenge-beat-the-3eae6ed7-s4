@@ -53,7 +53,7 @@ def sig(q, nm, sh, ct):
     return (n or s or ex > 1, ex + 3*n + 2*s)
 
 def fuzzy(a, b):
-    return min(len(a), len(b)) > 3 and abs(len(a)-len(b)) < 2 and (oneoff(a, b) or swap(a, b))
+    return min(len(a), len(b)) > 2 and abs(len(a)-len(b)) < 2 and (oneoff(a, b) or swap(a, b))
 
 def retrieve(events, req):
     user, scope = req["user"], req.get("scope") or []
