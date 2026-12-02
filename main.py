@@ -1,6 +1,4 @@
-# PMB gold-rule retriever: eligibility, name/shingle/content firing with
-# insert-delete-transpose typo tolerance, excluded-name blocking, supersession
-# chains, relation expansion, budget and meta guards (answer []).
+# PMB gold-rule retriever: filter, name/shingle/content fire, typos, blocking, chains.
 import json, os, re, sys
 
 W = re.compile(r"[a-z0-9]+")
@@ -132,8 +130,7 @@ def main():
                 d = json.load(fh)
             ans = retrieve(d["events"], d["request"])
         except Exception:
-            if os.environ.get("MF_DEBUG"):
-                raise
+            pass
         od = (os.path.dirname(path) or ".") if args else outd
         os.makedirs(od, exist_ok=True)
         with open(os.path.join(od, os.path.basename(path)[:-3] + ".out"), "w") as fh:
