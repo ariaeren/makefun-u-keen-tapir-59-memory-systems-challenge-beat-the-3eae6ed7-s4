@@ -1,5 +1,5 @@
 # PMB gold-rule retriever: filter, name/shingle/content fire, typos, blocking, chains.
-import json, os, re, sys
+import json, os, re
 
 W = re.compile(r"[a-z0-9]+")
 STOP = set("""a about all am and any are as at be been before but by can do does did
@@ -70,13 +70,13 @@ def retrieve(events, req):
         return (e.get("owner") != user or at(e, "superseded_by") or at(e, "pinned")
                 or at(e, "resolved_at") or at(e, "type") == "open_question"
                 or at(e, "epistemic_status") in ("superseded", "archived"))
-    keep, ids = [], set()
+    keep, ids, F = [], set(), {}
     for e in events:
+        F[e["id"]] = feats(e)
         s = at(e, "scope") or ()
         if not bad(e) and "user:universal" not in s and not (scope and s and not set(scope) & set(s)):
             keep.append(e)
             ids.add(e["id"])
-    F = {e["id"]: feats(e) for e in events}
     own, blk = set(), set()
     for e in events:
         nm, sh, _ = F[e["id"]]
@@ -121,8 +121,7 @@ def retrieve(events, req):
 def main():
     ind = os.environ.get("MAKEFUN_INPUT_DIR", "/input")
     outd = os.environ.get("MAKEFUN_OUTPUT_DIR", "/output")
-    args = [a for a in sys.argv[1:] if a.endswith(".in")]
-    files = args or [os.path.join(ind, f) for f in sorted(os.listdir(ind)) if f.endswith(".in")]
+    files = [os.path.join(ind, f) for f in sorted(os.listdir(ind)) if f.endswith(".in")]
     for path in files:
         ans = []
         try:
@@ -131,7 +130,7 @@ def main():
             ans = retrieve(d["events"], d["request"])
         except Exception:
             pass
-        od = (os.path.dirname(path) or ".") if args else outd
+        od = outd
         os.makedirs(od, exist_ok=True)
         with open(os.path.join(od, os.path.basename(path)[:-3] + ".out"), "w") as fh:
             json.dump(ans, fh)
