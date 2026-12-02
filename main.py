@@ -14,7 +14,7 @@ LIVE = set("live lives lived living reside resides resided move moved moving rel
 def tk(s):
     return W.findall(str(s).lower())
 
-def var(t):  # headword family: one standard suffix off
+def var(t):
     v = {t}
     if len(t) > 5:
         if t.endswith("ing"):
@@ -88,7 +88,7 @@ def retrieve(events, req):
               or at(e, "epistemic_status") == "inferred"):
             blk |= alln
     q = {t for t in q if not var(t) & (blk - own)}
-    mb = bud.get("maxBeliefs", bud.get("max_beliefs"))
+    mb = bud.get("maxBeliefs")
     if isinstance(mb, int) and mb <= sum(
             1 for e in events if e.get("owner") == user and at(e, "pinned")
             and (not scope or not at(e, "scope") or set(scope) & set(at(e, "scope")))):
